@@ -412,7 +412,6 @@ async function renderToday(){
   h += '<div class="eyebrow">Quick confirm · tap only if different</div><div class="card">';
   defaultsOrdered(EQ.filter(q=>q.section==='defaults')).forEach(q => h += defRow(q));
   h += '</div>';
-  h += '<div id="recall"></div>';
   h += '<div class="card"><div class="qlabel">Anything worth noting? <span class="qmeta">optional</span></div><textarea id="note">'+esc(note)+'</textarea></div>';
   h += '<button class="big" id="save">'+(existing?(isToday?'Update today':'Update this day'):(isToday?'Save today':'Save this day'))+'</button>';
   h += pingWidgetHtml();
@@ -429,43 +428,7 @@ async function renderToday(){
   let dh = '';
   for(let i=6;i>=0;i--){ const dd = new Date(Date.now()-i*86400000).toISOString().slice(0,10); dh += '<div class="dot '+(have.has(dd)?'on':'')+'"></div>'; }
   const dotsEl = document.getElementById('dots'); if(dotsEl) dotsEl.innerHTML = dh;
-  if(isToday){ loadMonthly(d); loadRecall(d); }
-}
-
-async function loadRecall(d){
-  const host = document.getElementById('recall'); if(!host) return;
-  const oq = Q.filter(q => q.section==='outcomes' && q.branch && q.branch.type==='extreme_text');
-  if(!oq.length) return;
-  const byId = {}; oq.forEach(q => byId[q.id] = q);
-  const { data: ans } = await sb.from('daily_answers').select('entry_date,question_id,value').in('question_id', oq.map(q=>q.id)).gte('entry_date', addDays(d,-21)).lte('entry_date', addDays(d,-7));
-  if(!ans || !ans.length) return;
-  const { data: done } = await sb.from('delayed_recalls').select('about_date');
-  const doneSet = new Set((done||[]).map(r => r.about_date));
-  const byDay = {};
-  ans.forEach(a => {
-    if(doneSet.has(a.entry_date)) return;
-    const q = byId[a.question_id]; const v = a.value;
-    if(typeof v !== 'number') return;
-    if(!(v >= q.branch.high_at || v <= q.branch.low_at)) return;
-    const cur = byDay[a.entry_date];
-    if(!cur || q.key === 'satisfaction') byDay[a.entry_date] = { q, v };
-  });
-  const days = Object.keys(byDay).sort();
-  if(!days.length) return;
-  const day = days[0], pick = byDay[day];
-  host.innerHTML = '<div class="eyebrow">Looking back</div><div class="card"><div class="qlabel">On '+day+' you rated '+esc(pick.q.label)+' '+pick.v+'/10.</div><div class="help">Without checking anything, why do you think that day went the way it did?</div><textarea id="rc_tx"></textarea><button class="big" id="rc_save">Save memory</button><button class="ghost" id="rc_skip" style="width:100%;margin-top:8px">No real memory of it</button></div>';
-  document.getElementById('rc_save').onclick = async () => {
-    const t = document.getElementById('rc_tx').value.trim();
-    if(!t){ toast('Write it, or tap no memory'); return; }
-    const { error } = await sb.from('delayed_recalls').insert({ about_date: day, question_id: pick.q.id, prompted_on: d, body: t, skipped: false });
-    if(error){ toast(error.message); return; }
-    host.innerHTML = ''; toast('Saved');
-  };
-  document.getElementById('rc_skip').onclick = async () => {
-    const { error } = await sb.from('delayed_recalls').insert({ about_date: day, question_id: pick.q.id, prompted_on: d, skipped: true });
-    if(error){ toast(error.message); return; }
-    host.innerHTML = ''; toast('Noted, and that is data too');
-  };
+  if(isToday){ loadMonthly(d); }
 }
 
 async function loadMonthly(d){
