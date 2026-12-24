@@ -84,6 +84,7 @@ button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(122px + env(safe-area-inset-bottom));background:var(--tx);color:var(--bg);font-weight:600;padding:10px 18px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s}
 .toast.show{opacity:1}
 .err{border-color:var(--bad) !important}
+.applink{display:block;text-align:center;padding:13px;color:var(--amb)}
 .msg{color:var(--mut);font-size:14px;margin-top:10px;min-height:20px}
 .qmeta,.small{font-size:13px;color:var(--mut);font-weight:400}
 hr{border:0;border-top:1px solid var(--line);margin:16px 0}
@@ -149,7 +150,8 @@ function renderAuth(){
     + '<input id="pw" type="password" placeholder="Password" autocomplete="current-password">'
     + '<button class="big" id="si">Sign in</button>'
     + '<button class="ghost" id="su" style="width:100%;margin-top:10px">Create the owner account</button>'
-    + '<div class="msg" id="am"></div></div>';
+    + '<div class="msg" id="am"></div></div>'
+    + (inApp() ? '<div class="card"><div class="small">No password needed if the old home screen icon is still signed in. Open it, go to Settings, and tap Sign in the iPhone app.</div></div>' : '');
   $('#si').onclick = async () => { const { error } = await sb.auth.signInWithPassword({ email: $('#em').value.trim(), password: $('#pw').value }); if(error){ $('#am').textContent = error.message; } };
   $('#su').onclick = async () => { const { data, error } = await sb.auth.signUp({ email: $('#em').value.trim(), password: $('#pw').value }); $('#am').textContent = error ? error.message : (data.session ? '' : 'Check your email to confirm the account, then sign in here.'); };
 }
@@ -184,6 +186,24 @@ async function loadAll(){
 }
 // Inside the Life Tracker iPhone app only: say which surveys are saved for this day, so its widget knows what is due. No answers are sent.
 function tellApp(m){ try{ window.webkit.messageHandlers.tracker.postMessage(m || { day: curDate(), morning: moExisting, evening: existing }); }catch(e){} }
+function inApp(){ try{ return !!window.webkit.messageHandlers.tracker; }catch(e){ return false; } }
+// Signed in here but not in the iPhone app: hand it a pass that works once, so no password is needed.
+async function passToApp(){
+  const b = $('#toapp'); b.disabled = true; b.textContent = 'One moment';
+  const { data, error } = await sb.functions.invoke('app-pass', { method: 'POST' });
+  b.disabled = false; b.textContent = 'Sign in the iPhone app';
+  if(error || !data || !data.pass){ toast('That did not work. Try again.'); return; }
+  const url = 'lifetracker://signin?pass=' + encodeURIComponent(data.pass);
+  $('#toapp2').innerHTML = '<a class="applink" href="' + esc(url) + '">Open Life Tracker</a>';
+  location.href = url;
+}
+// The iPhone app calls this with the pass it was handed.
+async function appSignIn(pass){
+  await booted;
+  const { data:{ session } } = await sb.auth.getSession(); if(session) return;
+  const { error } = await sb.auth.verifyOtp({ token_hash: pass, type: 'magiclink' });
+  if(error && $('#am')) $('#am').textContent = 'That pass was already used or ran out. Tap the button on the old icon again.';
+}
 // The iPhone app calls this when a widget is tapped. Drafts are already saved, so nothing typed is lost.
 async function openTab(part){
   const { data:{ session } } = await sb.auth.getSession();
@@ -785,6 +805,7 @@ function renderSettings(){
   h += '<button class="big" id="nq_add" style="margin-top:12px">Add question</button></div>';
   h += '<div class="eyebrow">Hypotheses</div><div class="card" id="hyp"><div class="small">Loading…</div></div>';
   h += '<div class="card"><textarea id="hyp_new" placeholder="Register a prediction before the data can tempt you…"></textarea><button class="big" id="hyp_add">Register hypothesis</button></div>';
+  if(!inApp() && /iPhone/.test(navigator.userAgent)) h += '<hr><button class="big" id="toapp">Sign in the iPhone app</button><div id="toapp2"></div><div class="small" style="margin-top:8px">Opens the Life Tracker app already signed in. No password.</div>';
   h += '<hr><button class="ghost" id="sout" style="width:100%">Sign out</button><div style="height:8px"></div>';
   app.innerHTML = h;
   tabBar();
@@ -839,6 +860,7 @@ function renderSettings(){
     const { error } = await sb.from('hypotheses').insert({ hypothesis: t });
     if(error) toast(error.message); else { $('#hyp_new').value=''; toast('Registered'); loadHyp(); }
   };
+  if($('#toapp')) $('#toapp').onclick = passToApp;
   $('#sout').onclick = () => sb.auth.signOut();
 }
 async function loadHyp(){
@@ -848,5 +870,5 @@ async function loadHyp(){
 }
 
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(()=>{}); }
-boot();
+const booted = boot();
 </script></body></html>
