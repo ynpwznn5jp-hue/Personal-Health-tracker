@@ -143,6 +143,7 @@ async function boot(){
 }
 
 function renderAuth(){
+  tellApp({ signedOut: true });
   app.innerHTML = '<header><h1>Life Tracker</h1><div class="date">Private. One account owns this data.</div></header>'
     + '<div class="card" style="margin-top:22px"><input id="em" type="email" placeholder="Email" autocomplete="username">'
     + '<input id="pw" type="password" placeholder="Password" autocomplete="current-password">'
@@ -179,6 +180,16 @@ async function loadAll(){
   if(ed && ed.a){ evA = ed.a; evT = new Set(ed.t || []); branchTx = ed.b || {}; note = ed.n || ''; evDraft = true; }
   const md = readDraft('mo', d);
   if(md && md.a){ moA = md.a; moT = new Set(md.t || []); moDraft = true; }
+  tellApp();
+}
+// Inside the Life Tracker iPhone app only: say which surveys are saved for this day, so its widget knows what is due. No answers are sent.
+function tellApp(m){ try{ window.webkit.messageHandlers.tracker.postMessage(m || { day: curDate(), morning: moExisting, evening: existing }); }catch(e){} }
+// The iPhone app calls this when a widget is tapped. Drafts are already saved, so nothing typed is lost.
+async function openTab(part){
+  const { data:{ session } } = await sb.auth.getSession();
+  tab = part === 'morning' ? 'morning' : 'today';
+  if(!session) return;
+  viewDate = null; await loadAll(); render(); window.scrollTo(0, 0);
 }
 async function goDate(nd){
   const t = entryDate();
@@ -496,7 +507,7 @@ async function saveMorning(){
     const { error: e3 } = await sb.from('morning_answers').delete().eq('entry_date', d).in('question_id', none.map(q => q.id));
     if(e3){ toast(e3.message); return; }
   }
-  moExisting = true; clearDraft('mo', d); moDraft = false; toast('Morning saved'); render();
+  moExisting = true; tellApp(); clearDraft('mo', d); moDraft = false; toast('Morning saved'); render();
 }
 
 async function renderToday(){
@@ -735,7 +746,7 @@ async function save(){
   const atts = [];
   EQ.forEach(q => { if(q.branch && q.branch.type==='extreme_text' && branchTx[q.key] && branchTx[q.key].trim()){ const v = answers[q.key]; if(v >= q.branch.high_at || v <= q.branch.low_at){ atts.push({ entry_date: d, question_id: q.id, direction: v >= q.branch.high_at ? 'high' : 'low', body: branchTx[q.key].trim() }); } } });
   if(atts.length){ await sb.from('attributions').insert(atts); }
-  existing = true; clearDraft('ev', d); evDraft = false; toast('Saved'); render();
+  existing = true; tellApp(); clearDraft('ev', d); evDraft = false; toast('Saved'); render();
 }
 
 function renderSettings(){
