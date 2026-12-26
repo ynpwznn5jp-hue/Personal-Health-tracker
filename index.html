@@ -98,6 +98,18 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 .clip .who{color:var(--tx);font-weight:600}
 .clip .acts{display:flex;gap:10px;align-items:center;margin-top:22px}
 .clip .acts button{margin:0;min-height:48px;flex:1}
+.todo{padding:16px;border-color:color-mix(in srgb,var(--amb) 45%,var(--line));background:linear-gradient(160deg,color-mix(in srgb,var(--amb) 11%,var(--card)),var(--card) 62%)}
+.todo h2{font:600 23px/1.18 var(--serif);margin:0 0 8px}
+.todo p{margin:0 0 6px;font-size:15px;line-height:1.42}
+.todo .small{font-size:13.5px}
+.todo .acts,.lab .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.todo .acts button,.lab .acts button{margin:0;min-height:46px;flex:1 1 40%}
+.todo .left{font:600 30px/1 var(--serif);font-variant-numeric:tabular-nums;margin:2px 0 8px}
+#todo .card{margin-top:14px}
+.quiet{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 6px 6px 14px}
+.lab summary{cursor:pointer;color:var(--amb);font-size:14px;padding:10px 0 4px}
+.lab dl{margin:4px 0 0;font-size:14px}.lab dt{color:var(--mut);font-size:13px;margin-top:8px}.lab dd{margin:1px 0 0}
+.lab .chip:disabled{opacity:.45}
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 </style></head><body>
 <div class="wrap" id="app"><p class="small">Loading…</p></div>
@@ -150,8 +162,8 @@ function defaultsOrdered(list){ return list.map((q, i) => ({ q, i })).sort((a, b
 
 async function boot(){
   const { data:{ session } } = await sb.auth.getSession();
-  if(!session){ renderAuth(); } else { await loadAll(); render(); findClip(); }
-  sb.auth.onAuthStateChange(async (ev, s) => { if(ev==='SIGNED_IN' && document.getElementById('am')){ await loadAll(); render(); findClip(); } if(ev==='SIGNED_OUT'){ renderAuth(); } });
+  if(!session){ renderAuth(); } else { await loadAll(); render(); findClip(); findLab(); findTodo(); }
+  sb.auth.onAuthStateChange(async (ev, s) => { if(ev==='SIGNED_IN' && document.getElementById('am')){ await loadAll(); render(); findClip(); findLab(); findTodo(); } if(ev==='SIGNED_OUT'){ renderAuth(); } });
 }
 
 function renderAuth(){
@@ -222,9 +234,9 @@ function clipLine(c){
 function clipDue(c){ const made = new Date(c.made), d = new Date(made), t = c.at.split(':'); d.setHours(+t[0], +t[1], 0, 0); if(d <= made) d.setDate(d.getDate() + 1); return d; }
 // Ignored the notification: it plays once after the next morning save, then only waits on the widget.
 function clipAfterMorning(day){
-  if(!clip || day !== entryDate() || new Date() < clipDue(clip)) return;
-  try{ if(localStorage.getItem('lt_clip_shown') === String(clip.id)) return; }catch(e){}
-  setTimeout(() => showClip('morning'), 900);
+  if(!clip || day !== entryDate() || new Date() < clipDue(clip)) return false;
+  try{ if(localStorage.getItem('lt_clip_shown') === String(clip.id)) return false; }catch(e){}
+  setTimeout(() => showClip('morning'), 900); return true;
 }
 // The iPhone app calls this from the notification or the widget.
 async function openClip(from){ await booted; if(clipAsk) await clipAsk; if(!clip) await findClip(); if(clip) showClip(from); }
@@ -267,6 +279,128 @@ async function showClip(from){
       events: { onReady: () => { try{ player.playVideo(); }catch(e){} timer = setInterval(listen, 500); }, onStateChange: e => { if(e.data === 0) { listen(); end(); } }, onError: broken } });
   }catch(e){ broken(); }
 }
+
+// ---- One thing for today, and opt-in tests. The database picks, times and scores; this only shows it. If it is not set up or cannot be reached, nothing here appears.
+let todo = null, todoKnown = false, lab = null, labAsk = null, labErr = false, ringOff = false, mayRing = null;
+// Never throws, so nothing here can get in the survey's way.
+async function ask(f, a){ try{ return await sb.rpc(f, a); }catch(e){ return { data: null, error: e || {} }; } }
+const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const nice = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+async function findTodo(jump){
+  if(viewDate) return;
+  const h = new Date().getHours(); let t = null;
+  if(moExisting){
+    await labAsk;
+    const { data, error } = await ask('today_pick', { p_day: entryDate(), p_hour: h < 4 ? h + 24 : h, p_new: !!$('#todo') && !resultHtml() });   // a new one only if it will really be on screen
+    if(error) return;   // only a suggestion: missing one costs nothing, and the survey is already saved
+    t = data;
+  }
+  todo = t; todoKnown = true; paintTop(); ringBells();
+  if(jump && todo && !todo.choice) window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function todoWhy(t){
+  const f = t.facts, pts = '<b>' + f.gap.toFixed(1) + ' points</b> higher on enjoyment and satisfaction', from = ' (' + (f.days_with + f.days_without) + ' days compared). A link, not proof.';
+  const n = x => Math.round(x * f.recent_n) + ' of your last ' + f.recent_n;
+  if(t.action === 'outside') return ['You answered No to morning light today' + (f.slip <= -0.4 ? ', and it happened on ' + n(f.recent) + ' mornings.' : '.'), 'Your days with it ran ' + pts + from];
+  if(t.action === 'walk') return ['Your energy is ' + f.energy + ' this morning. Your usual is ' + f.usual_energy.toFixed(1) + '.', 'Your higher step days ran ' + pts + from];
+  return ['You had a screen in your first hour today' + (f.slip <= -0.4 ? ', and marked shows and videos as too much on ' + n(f.recent) + ' evenings.' : '.'), 'Days you kept shows and videos in check ran ' + pts + from];
+}
+function todoHtml(){
+  const t = todo; if(!t) return '';
+  if(t.choice === 'skip') return '<div class="card quiet small"><span>Skipped for today: ' + esc(t.title.charAt(0).toLowerCase() + t.title.slice(1)) + '</span><button class="ghost" data-todo="undo">Undo</button></div>';
+  if(t.choice === 'do'){
+    const left = Date.parse(t.ends_at) - Date.now(), m = Math.ceil(left / 60000);
+    return '<div class="card todo"><h2>' + esc(t.title) + '</h2>' + (left > 0 ? '<div class="left">' + (m >= 60 ? Math.floor(m / 60) + ' h ' + m % 60 + ' min' : m + ' min') + '</div><p class="small">Until ' + clock(t.ends_at) + '. This is only a timer: nothing is blocked, and it does not record whether you did it.</p>' : '<p class="small">The timer ended at ' + clock(t.ends_at) + '.</p>')
+      + (left > 0 ? '<div class="acts"><button class="ghost" data-todo="undo">Undo</button></div>' : '') + '</div>';
+  }
+  const w = todoWhy(t);
+  return '<div class="card todo"><h2>' + esc(t.title) + '</h2><p>' + w[0] + '</p><p class="small">' + w[1] + '</p><div class="acts"><button class="big" data-todo="do">' + esc(t.button) + '</button><button class="ghost" data-todo="skip">Skip today</button></div></div>';
+}
+function resultHtml(){
+  const t = lab && lab.test; if(!t || t.status !== 'finished' || !moExisting) return '';   // after the check-in, so a result cannot color how he rates the morning
+  const r = t.result, on = (lab.opt || []).some(o => o.on && o.key !== 'suggestions');
+  return '<div class="card todo"><p class="small">Test finished: ' + esc(t.title) + '</p><h2>' + esc(r.headline) + '</h2>' + (r.because ? '<p>' + esc(r.because) + '</p>' : '') + (r.line ? '<p>' + esc(r.line) + '</p>' : '') + (r.range ? '<p class="small">' + esc(r.range) + '</p>' : '')
+    + (r.next && on ? '<p class="small">Next, if you want it: ' + esc(r.next_title) + ', starting tomorrow.</p>' : '')
+    + '<div class="acts">' + (r.next && on ? '<button class="big" data-lab="next">Start next test</button>' : '') + (r.keep ? '<button class="ghost" data-lab="keep">Keep the winner</button>' : '') + '<button class="ghost" data-lab="seen">' + (r.next && on ? 'Not now' : 'Done') + '</button></div></div>';
+}
+// A finished test comes first and waits for an answer; one card at a time.
+function paintTop(){ const el = $('#todo'); if(!el) return; if(todo && todo.day !== entryDate()) todo = null; el.innerHTML = resultHtml() || todoHtml(); wireLab(el); }
+async function chooseTodo(b){
+  const what = b.dataset.todo; b.disabled = true;
+  let ends = null; if(what === 'do'){ ends = new Date(); if(todo.minutes) ends = new Date(Date.now() + todo.minutes * 60000); else ends.setHours(todo.until_hour, 0, 0, 0); }
+  const { data, error } = await ask('today_choose', { p_day: todo.day, p_choice: what, p_ends: ends });
+  if(error || !data){ b.disabled = false; toast('That did not save. Try again.'); return; }
+  todo = data; paintTop(); ringBells();
+}
+setInterval(() => { if(todo && todo.choice === 'do' && $('#todo')) paintTop(); }, 20000);
+
+function findLab(){ return labAsk = loadLab(); }
+async function loadLab(){ const { data, error } = await ask('lab_now'); labErr = !!error && error.code !== 'PGRST202'; if(!error && data) setLab(data); else paintLab(); }
+function setLab(d){ lab = d; if(d.stopped) toast(d.stopped); paintTop(); paintLab(); ringBells(); }
+// The whole list of reminders the phone should hold. Only sent after a good load, so being offline never clears them.
+function ringBells(){
+  if(!lab || !todoKnown || !inApp()) return;
+  const list = (lab.bells || []).map(b => ({ id: b.id, at: new Date(b.day + 'T' + b.at + ':00').getTime() / 1000, title: b.title, body: b.body, open: b.open || '' })).filter(b => b.at * 1000 > Date.now());
+  if(todo && todo.choice === 'do' && Date.parse(todo.ends_at) > Date.now()) list.push({ id: 'today-' + todo.day, at: Date.parse(todo.ends_at) / 1000, title: todo.title, body: todo.minutes ? 'Time is up.' : 'It is ' + clock(todo.ends_at) + '. The hold is over.', open: '' });
+  tellApp({ bells: list });
+}
+// The iPhone app answers with what it really scheduled, and with taps. Only these count as a reminder that went out.
+const bellDay = id => { const m = /^test-(\d+)-(\d{4}-\d\d-\d\d)$/.exec(id); return m && { p_id: +m[1], p_day: m[2] }; };
+function bellsSet(ids, off){ ringOff = !!off; ids.map(bellDay).filter(Boolean).forEach(x => ask('test_event', Object.assign({ p_what: 'set' }, x))); paintLab(); }
+async function bellTapped(id){ await booted; const x = bellDay(id); if(x) await ask('test_event', Object.assign({ p_what: 'tapped' }, x)); }
+function ringAnswer(ok){ if(mayRing) mayRing(ok); mayRing = null; }
+function askRing(){ return new Promise(ok => { mayRing = ok; tellApp({ mayRing: true }); }); }
+
+async function labDo(b){
+  const what = b.dataset.lab, t = lab.test, id = +(b.dataset.id || (t && t.id));
+  if(what === 'undo' && !confirm('Stop this test? Its reminders go away and it will not give a result. Your survey and Anki history stay as they are.')) return;
+  b.disabled = true; let r;
+  if(what === 'next'){ r = await ask('test_start', { p_plan: t.result.next }); if(!r.error && r.data && !r.data.stopped) r = await ask('test_do', { p_id: id, p_what: 'seen' }); else if(!r.error && r.data){ toast(r.data.stopped); b.disabled = false; return; } }
+  else { r = await ask('test_do', { p_id: id, p_what: what }); if(what === 'keep' && !r.error) r = await ask('test_do', { p_id: id, p_what: 'seen' }); }
+  if(r.error || !r.data){ b.disabled = false; toast('That did not save. Try again.'); return; }
+  setLab(r.data); if(what === 'keep') toast('Kept. Turn it off in Settings.');
+}
+async function optDo(b){
+  const o = lab.opt.find(x => x.key === b.dataset.opt), on = b.dataset.on != null ? b.dataset.on === '1' : o.on, hid = b.dataset.hid != null ? b.dataset.hid === '1' : o.hidden;
+  if(on === o.on && hid === o.hidden) return;
+  if(!on && o.on && lab.test && lab.test.status !== 'finished' && lab.test.kind === o.key && !confirm('Turn this off? It stops the running test and clears its reminders.')) return;
+  if(on && !o.on && o.key !== 'suggestions' && !(await askRing())){ toast('Notifications are off for Life Tracker, so nothing was started.'); return; }
+  const { data, error } = await ask('opt_set', { p_key: o.key, p_on: on, p_hidden: hid });
+  if(error || !data){ toast('That did not save. Try again.'); return; }
+  setLab(data); if(o.key === 'suggestions'){ todo = null; findTodo(); }
+}
+function wireLab(el){
+  el.querySelectorAll('[data-todo]').forEach(b => b.onclick = () => chooseTodo(b));
+  el.querySelectorAll('[data-lab]').forEach(b => b.onclick = () => labDo(b));
+  el.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => optDo(b));
+}
+function paintLab(){
+  const el = $('#lab'); if(!el) return;
+  if(!lab){   // not set up on the server yet: show nothing. Not reachable: say so.
+    el.innerHTML = labErr ? '<div class="eyebrow">Suggestions and tests</div><div class="card quiet small"><span>These did not load. Nothing was changed.</span><button class="ghost" id="labtry">Try again</button></div>' : '';
+    if(labErr) $('#labtry').onclick = findLab; return;
+  }
+  const two = (o, k, v, dis) => '<div class="seg">' + [[0, 'No'], [1, 'Yes']].map(x => '<button class="chip' + (v === !!x[0] ? ' on' : '') + '" data-opt="' + o.key + '" data-' + k + '="' + x[0] + '"' + (dis && x[0] && !v ? ' disabled' : '') + '>' + x[1] + '</button>').join('') + '</div>';
+  let h = '<div class="eyebrow">Suggestions and tests<small>All off until you say yes. Never about medication, supplements, health decisions, or other people.</small></div><div class="card lab">';
+  lab.opt.forEach(o => {
+    const test = o.key !== 'suggestions';
+    h += '<div class="defrow"><div><div>' + esc(o.label) + '</div><div class="qmeta">' + esc(o.about) + (test && !inApp() && !o.on ? ' Turn it on in the iPhone app, which is what rings.' : '') + '</div></div>' + two(o, 'on', o.on, test && !inApp()) + '</div>';
+    if(test && o.on) h += '<div class="defrow"><div><div>Hide each day\'s version</div><div class="qmeta">This app will not say which one today is. You will still notice when it rings, or does not.</div></div>' + two(o, 'hid', o.hidden) + '</div>';
+  });
+  h += '</div>';
+  const t = lab.test;
+  if(t && t.status !== 'finished'){
+    const p = t.plan, soon = t.starts_on > entryDate();
+    h += '<div class="card lab"><div style="font-weight:600">' + esc(t.title) + '</div><div class="qmeta">' + (t.status === 'paused' ? 'Paused. Nothing rings. Paused days are left out and made up at the end.' : (soon ? 'Starts ' + nice(t.starts_on) : 'Day ' + t.day + ' of ' + t.days) + '. Ends ' + nice(t.ends_on) + '.' + (soon ? '' : t.hidden ? ' Today\'s version is hidden.' : t.today ? ' Today: ' + esc(t.today) + '.' : '')) + '</div>';
+    if(ringOff) h += '<p class="small" style="color:var(--bad);margin:8px 0 0">Notifications are off for Life Tracker, so reminders cannot ring. Turn them on in iPhone Settings, or stop the test.</p>';
+    h += '<details><summary>The plan, fixed before day 1</summary><dl><dt>Prediction</dt><dd>' + esc(p.hypothesis) + '</dd><dt>Compared</dt><dd>' + esc(p.compare) + '</dd><dt>Success is</dt><dd>' + esc(p.measure) + '</dd><dt>Stopping</dt><dd>' + esc(p.stop) + '</dd><dt>What it can see</dt><dd>A gap of 50 points nearly always, 35 points about two times in three. Smaller gaps usually end as no clear winner.</dd></dl></details>'
+      + '<div class="acts"><button class="ghost" data-lab="' + (t.status === 'paused' ? 'resume">Resume' : 'pause">Pause') + '</button><button class="ghost" data-lab="undo">Stop and undo</button></div></div>';
+  }
+  if(lab.kept) h += '<div class="card lab"><div class="defrow" style="border:0"><div><div>' + esc(lab.kept.title) + ' reminder at ' + clock('2000-01-01T' + lab.kept.at) + '</div><div class="qmeta">Kept from a test you finished.' + (t && t.status !== 'finished' ? ' Resting while a test runs.' : ' Every day.') + '</div></div><button class="ghost" data-lab="unkeep" data-id="' + lab.kept.id + '">Turn off</button></div></div>';
+  if(lab.past.length) h += '<div class="card lab"><div class="qmeta">FINISHED TESTS</div>' + lab.past.map(r => '<details><summary>' + esc(r.title) + ': ' + esc(r.headline.charAt(0).toLowerCase() + r.headline.slice(1)) + '</summary><div class="small">' + [r.because, r.line, r.range].filter(Boolean).map(esc).join(' ') + '</div></details>').join('') + '</div>';
+  el.innerHTML = h; wireLab(el);
+}
+
 function inApp(){ try{ return !!window.webkit.messageHandlers.tracker; }catch(e){ return false; } }
 // Signed in here but not in the iPhone app: hand it a pass that works once, so no password is needed.
 async function passToApp(){
@@ -290,7 +424,7 @@ async function openTab(part){
   const { data:{ session } } = await sb.auth.getSession();
   tab = part === 'morning' ? 'morning' : 'today';
   if(!session) return;
-  viewDate = null; await loadAll(); render(); window.scrollTo(0, 0); findClip();
+  viewDate = null; await loadAll(); render(); window.scrollTo(0, 0); findClip(); findLab(); findTodo();
 }
 async function goDate(nd){
   const t = entryDate();
@@ -334,7 +468,7 @@ function tabBar(){
   bar += '</div>';
   if(tab === 'settings') document.body.classList.remove('am');
   app.insertAdjacentHTML('beforeend', bar);
-  document.querySelectorAll('.tab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+  document.querySelectorAll('.tab').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); if(tab === 'morning' && !todo) findTodo(); });
 }
 
 function defOf(q){ return isMulti(q) ? null : q.default_value; }
@@ -544,7 +678,7 @@ function renderMorning(){
   const d = curDate();
   const MQ = moQs();
   document.body.classList.add('am');
-  let h = dateNav('morning', moExisting) + '<div class="eyebrow">Right now</div>';
+  let h = dateNav('morning', moExisting) + '<div id="todo"></div><div class="eyebrow">Right now</div>';
   if(!MQ.length){ h += '<div class="card"><div class="small">No questions are flagged for the morning check-in.</div></div>'; }
   h += '<div class="panel">'; MQ.forEach(q => h += control(q)); h += '</div>';
   h += dock('msave', moExisting?'Update morning':'Save morning');
@@ -556,6 +690,7 @@ function renderMorning(){
   wireDateNav();
   wireDock('msave', saveMorning);
   wirePing();
+  if(!viewDate) paintTop();
 }
 
 function pingWidgetHtml(){
@@ -608,7 +743,7 @@ async function saveMorning(){
     const { error: e3 } = await sb.from('morning_answers').delete().eq('entry_date', d).in('question_id', none.map(q => q.id));
     if(e3){ toast(e3.message); return; }
   }
-  moExisting = true; tellApp(); clearDraft('mo', d); moDraft = false; toast('Morning saved'); render(); clipAfterMorning(d);
+  moExisting = true; tellApp(); clearDraft('mo', d); moDraft = false; toast('Morning saved'); render(); if(!clipAfterMorning(d) && d === entryDate()) findTodo(true);
 }
 
 async function renderToday(){
@@ -886,6 +1021,7 @@ function renderSettings(){
   h += '<button class="big" id="nq_add" style="margin-top:12px">Add question</button></div>';
   h += '<div class="eyebrow">Hypotheses</div><div class="card" id="hyp"><div class="small">Loading…</div></div>';
   h += '<div class="card"><textarea id="hyp_new" placeholder="Register a prediction before the data can tempt you…"></textarea><button class="big" id="hyp_add">Register hypothesis</button></div>';
+  h += '<div id="lab"></div>';
   if(!inApp() && /iPhone/.test(navigator.userAgent)) h += '<hr><button class="big" id="toapp">Sign in the iPhone app</button><div id="toapp2"></div><div class="small" style="margin-top:8px">Opens the Life Tracker app already signed in. No password.</div>';
   h += '<hr><button class="ghost" id="sout" style="width:100%">Sign out</button><div style="height:8px"></div>';
   app.innerHTML = h;
@@ -935,7 +1071,7 @@ function renderSettings(){
     const { error } = await sb.from('survey_questions').insert(row);
     if(error) toast(error.message); else { toast('Added'); await loadAll(); render(); }
   };
-  loadHyp();
+  loadHyp(); paintLab(); findLab();
   $('#hyp_add').onclick = async () => {
     const t = $('#hyp_new').value.trim(); if(!t) return;
     const { error } = await sb.from('hypotheses').insert({ hypothesis: t });
