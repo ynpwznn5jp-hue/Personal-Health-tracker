@@ -88,9 +88,20 @@ button.ghost{background:transparent;color:var(--mut);border:1px solid var(--line
 .msg{color:var(--mut);font-size:14px;margin-top:10px;min-height:20px}
 .qmeta,.small{font-size:13px;color:var(--mut);font-weight:400}
 hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.clip{position:fixed;inset:0;z-index:60;background:radial-gradient(120% 60% at 20% 0,color-mix(in srgb,var(--amb) 13%,var(--bg)),var(--bg) 70%);display:none;flex-direction:column;justify-content:center;padding:max(24px,env(safe-area-inset-top)) 0 max(20px,env(safe-area-inset-bottom))}
+.clip.show{display:flex}
+.clip .in{padding:0 20px;width:100%;max-width:560px;margin:0 auto}
+.clip h2{font-family:var(--serif);font-size:31px;line-height:1.12;font-weight:600;margin:0 0 8px}
+.clip p{margin:0;color:var(--mut);font-size:16px;line-height:1.45}
+.clip .film{position:relative;width:100%;max-width:560px;margin:22px auto 14px;aspect-ratio:16/9;background:#000}
+.clip .film iframe,.clip .film>div{position:absolute;inset:0;width:100%;height:100%;border:0}
+.clip .who{color:var(--tx);font-weight:600}
+.clip .acts{display:flex;gap:10px;align-items:center;margin-top:22px}
+.clip .acts button{margin:0;min-height:48px;flex:1}
 @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
 </style></head><body>
 <div class="wrap" id="app"><p class="small">Loading…</p></div>
+<div class="clip" id="clip" role="dialog" aria-modal="true" aria-labelledby="cliph"></div>
 <div class="toast" id="toast"></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script>
@@ -139,8 +150,8 @@ function defaultsOrdered(list){ return list.map((q, i) => ({ q, i })).sort((a, b
 
 async function boot(){
   const { data:{ session } } = await sb.auth.getSession();
-  if(!session){ renderAuth(); } else { await loadAll(); render(); }
-  sb.auth.onAuthStateChange(async (ev, s) => { if(ev==='SIGNED_IN' && document.getElementById('am')){ await loadAll(); render(); } if(ev==='SIGNED_OUT'){ renderAuth(); } });
+  if(!session){ renderAuth(); } else { await loadAll(); render(); findClip(); }
+  sb.auth.onAuthStateChange(async (ev, s) => { if(ev==='SIGNED_IN' && document.getElementById('am')){ await loadAll(); render(); findClip(); } if(ev==='SIGNED_OUT'){ renderAuth(); } });
 }
 
 function renderAuth(){
@@ -186,6 +197,76 @@ async function loadAll(){
 }
 // Inside the Life Tracker iPhone app only: say which surveys are saved for this day, so its widget knows what is due. No answers are sent.
 function tellApp(m){ try{ window.webkit.messageHandlers.tracker.postMessage(m || { day: curDate(), morning: moExisting, evening: existing }); }catch(e){} }
+
+// ---- Clips: a minute or two of a real expert, only inside the iPhone app, when a habit has slipped. The database decides which and when.
+// Never shown by itself in the evening survey, and nothing in the survey depends on it.
+let clip = null, clipAsk = null;
+function findClip(){
+  if(!inApp()) return Promise.resolve();
+  clipAsk = (async () => { try{
+    const { data, error } = await sb.rpc('clip_now');
+    if(error) return;
+    clip = data && data.yt ? data : null;
+    tellApp({ clip: clip ? { id: clip.id, label: clip.label, title: clipTitle(clip), who: clip.who, seconds: clip.end - clip.start, at: clip.at, made: Date.parse(clip.made) / 1000 } : false });
+  }catch(e){} })();
+  return clipAsk;
+}
+function clipTitle(c){ return c.why === 'slip' ? c.label + (c.unit === 'days' && /^(Junk|Screen)/.test(c.label) ? ' is creeping up' : ' is slipping') : c.label; }
+function clipLine(c){
+  const r = +c.recent, b = +c.base, inTen = x => { const n = Math.round(x * 10); return n <= 0 ? 'almost never' : n >= 10 ? 'nearly always' : 'about ' + n + ' in 10'; };
+  if(c.unit !== 'avg') return c.line + ' ' + Math.round(r * c.n) + ' of your last ' + c.n + ' ' + c.unit + '. Before that, ' + inTen(b) + '.';
+  const f = { hydration: x => x.toFixed(1) + ' out of 10', steps: x => (Math.round(x / 100) * 100).toLocaleString() + ' a day', meditation: x => Math.round(x) + ' minutes a day', sleep_h: x => x.toFixed(1) + ' hours a night' }[c.habit] || (x => x.toFixed(1));
+  return c.line + ' averaged ' + f(r) + ' over two weeks. Before that, ' + f(b) + '.';
+}
+// The first time its hour comes round after the clip was chosen: the same moment the phone's notification goes off.
+function clipDue(c){ const made = new Date(c.made), d = new Date(made), t = c.at.split(':'); d.setHours(+t[0], +t[1], 0, 0); if(d <= made) d.setDate(d.getDate() + 1); return d; }
+// Ignored the notification: it plays once after the next morning save, then only waits on the widget.
+function clipAfterMorning(day){
+  if(!clip || day !== entryDate() || new Date() < clipDue(clip)) return;
+  try{ if(localStorage.getItem('lt_clip_shown') === String(clip.id)) return; }catch(e){}
+  setTimeout(() => showClip('morning'), 900);
+}
+// The iPhone app calls this from the notification or the widget.
+async function openClip(from){ await booted; if(clipAsk) await clipAsk; if(!clip) await findClip(); if(clip) showClip(from); }
+function ytReady(){
+  if(window.YT && window.YT.Player) return Promise.resolve();
+  return new Promise((ok, no) => {
+    window.onYouTubeIframeAPIReady = ok;
+    const el = document.createElement('script'); el.src = 'https://www.youtube.com/iframe_api'; el.onerror = no; document.head.appendChild(el); setTimeout(no, 9000);
+  });
+}
+async function showClip(from){
+  const box = $('#clip'), c = clip;
+  if(!c || box.classList.contains('show')) return;
+  try{ localStorage.setItem('lt_clip_shown', String(c.id)); }catch(e){}
+  const full = 'https://www.youtube.com/watch?v=' + encodeURIComponent(c.yt) + '&t=' + c.start + 's';
+  box.innerHTML = '<div class="in"><h2 id="cliph">' + esc(clipTitle(c)) + '</h2><p>' + esc(clipLine(c)) + '</p></div>'
+    + '<div class="film"><div id="film"></div></div>'
+    + '<div class="in"><p><span class="who">' + esc(c.who) + '</span><br>' + esc(c.show) + '</p><p id="clipmsg"></p>'
+    + '<div class="acts"><button class="ghost" id="clipno">Not now</button><button class="ghost" id="clipfull">Whole video</button></div></div>';
+  box.classList.add('show'); document.body.style.overflow = 'hidden';
+  let player = null, last = null, heard = 0, timer = null, over = false;
+  const need = (c.end - c.start) * 0.6;
+  const log = m => sb.from('nudges').update(m).eq('id', c.id).then(() => {}, () => {});
+  const listen = () => { try{ const t = player.getCurrentTime(), d = last == null ? 0 : t - last; if(d > 0 && d < 3) heard += d; last = t; if(t >= c.end - 0.6) end(); }catch(e){} };
+  const end = () => {
+    if(over) return; over = true; clearInterval(timer);
+    try{ player.pauseVideo(); }catch(e){}
+    const done = heard >= need;
+    log(Object.assign({ seconds_played: Math.round(heard) }, done ? { finished_at: new Date().toISOString() } : {}));
+    if(done){ clip = null; tellApp({ clip: false }); $('#clipno').textContent = 'Done'; $('#clipno').className = 'big'; }
+  };
+  const shut = () => { if(!over){ clearInterval(timer); if(heard) log({ seconds_played: Math.round(heard) }); over = true; } try{ player.destroy(); }catch(e){} box.classList.remove('show'); box.innerHTML = ''; document.body.style.overflow = ''; };
+  const broken = () => { const m = $('#clipmsg'); if(m && !heard){ m.style.marginTop = '10px'; m.textContent = 'The clip would not load here. Whole video opens it on YouTube.'; } };
+  $('#clipno').onclick = shut;
+  $('#clipfull').onclick = () => { try{ player.pauseVideo(); }catch(e){} tellApp({ outside: full }); };
+  log({ opened_at: new Date().toISOString(), opened_from: from });
+  try{
+    await ytReady(); if(!$('#film')) return;
+    player = new YT.Player('film', { width: '100%', height: '100%', videoId: c.yt, playerVars: { start: c.start, end: c.end, autoplay: 1, playsinline: 1, rel: 0, origin: location.origin },
+      events: { onReady: () => { try{ player.playVideo(); }catch(e){} timer = setInterval(listen, 500); }, onStateChange: e => { if(e.data === 0) { listen(); end(); } }, onError: broken } });
+  }catch(e){ broken(); }
+}
 function inApp(){ try{ return !!window.webkit.messageHandlers.tracker; }catch(e){ return false; } }
 // Signed in here but not in the iPhone app: hand it a pass that works once, so no password is needed.
 async function passToApp(){
@@ -209,7 +290,7 @@ async function openTab(part){
   const { data:{ session } } = await sb.auth.getSession();
   tab = part === 'morning' ? 'morning' : 'today';
   if(!session) return;
-  viewDate = null; await loadAll(); render(); window.scrollTo(0, 0);
+  viewDate = null; await loadAll(); render(); window.scrollTo(0, 0); findClip();
 }
 async function goDate(nd){
   const t = entryDate();
@@ -527,7 +608,7 @@ async function saveMorning(){
     const { error: e3 } = await sb.from('morning_answers').delete().eq('entry_date', d).in('question_id', none.map(q => q.id));
     if(e3){ toast(e3.message); return; }
   }
-  moExisting = true; tellApp(); clearDraft('mo', d); moDraft = false; toast('Morning saved'); render();
+  moExisting = true; tellApp(); clearDraft('mo', d); moDraft = false; toast('Morning saved'); render(); clipAfterMorning(d);
 }
 
 async function renderToday(){
