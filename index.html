@@ -131,21 +131,32 @@ let evA = {}, evT = new Set(), evL = new Set();
 let moA = {}, moT = new Set(), moL = new Set(), moExisting = false;
 let loadFailed = false;
 let viewDate = null, evDraft = false, moDraft = false;
+// shownDay: the day whose answers are on screen. Drafts and saves always go to it, even if the clock passes 4 AM while the page is open.
+let shownDay = null, savedAt = {}, loading = null, loadNo = 0, saving = false, edits = 0;
 const MIN_DATE = '2026-08-19';
-const bootHour = new Date().getHours();
-let tab = location.hash === '#morning' ? 'morning' : (location.hash === '#evening' ? 'today' : ((bootHour >= 4 && bootHour < 14) ? 'morning' : 'today'));
+let tab = startTab();
 
-function entryDate(){ const d = new Date(Date.now() - 4*3600*1000); const p = n => String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()); }
-function curDate(){ return viewDate || entryDate(); }
+function startTab(){ const h = new Date().getHours(); return location.hash === '#morning' ? 'morning' : (location.hash === '#evening' ? 'today' : ((h >= 4 && h < 14) ? 'morning' : 'today')); }
+function dayOf(ms){ const d = new Date(ms - 4*3600*1000); const p = n => String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()); }
+function entryDate(){ return dayOf(Date.now()); }
+function wantDate(){ return viewDate || entryDate(); }
+function curDate(){ return shownDay || wantDate(); }
 function dkey(kind, d){ return 'lt_draft_v1_' + kind + '_' + d; }
 function readDraft(kind, d){ try{ const r = localStorage.getItem(dkey(kind, d)); return r ? JSON.parse(r) : null; }catch(e){ return null; } }
 function writeDraft(kind, d, obj){ try{ localStorage.setItem(dkey(kind, d), JSON.stringify(obj)); }catch(e){} }
 function clearDraft(kind, d){ try{ localStorage.removeItem(dkey(kind, d)); }catch(e){} }
-function saveDraft(){
-  const d = curDate();
-  if(tab === 'today'){ writeDraft('ev', d, { a: evA, t: Array.from(evT), b: branchTx, n: note, at: Date.now() }); evDraft = true; }
-  else if(tab === 'morning'){ writeDraft('mo', d, { a: moA, t: Array.from(moT), at: Date.now() }); moDraft = true; }
+function saveDraft(kind){
+  const d = curDate(); edits++; kind = kind || (tab === 'today' ? 'ev' : tab === 'morning' ? 'mo' : '');
+  if(kind === 'ev'){ writeDraft('ev', d, { a: evA, t: Array.from(evT), l: Array.from(evL), b: branchTx, n: note, at: Date.now() }); evDraft = true; }
+  else if(kind === 'mo'){ writeDraft('mo', d, { a: moA, t: Array.from(moT), l: Array.from(moL), at: Date.now() }); moDraft = true; }
   const bn = document.getElementById('draftbar'); if(bn) bn.style.display = 'flex';
+}
+// Put a draft over what is saved. Answers saved after the draft (on the watch, the widget or another phone) win, and so does anything saved that the draft never knew about.
+function layDraft(dr, sA, sT, at){
+  const newer = !at || dr.at >= Date.parse(at), t = new Set(dr.t || []), a = Object.assign({}, dr.a), l = dr.l ? new Set(dr.l) : null; let kept = newer;
+  if(!newer) kept = Object.keys(a).some(k => !(k in sA));
+  Object.keys(sA).forEach(k => { if(newer && (!l || l.has(k) || t.has(k))) return; a[k] = sA[k]; if(sT.has(k)) t.add(k); else t.delete(k); });
+  return { a, t, newer, kept };
 }
 const DRAFT_SEL = '[data-k],[data-dk],[data-sk],[data-subk],[data-sck],[data-snk],[data-stk],[data-dnf],[data-nk],[data-bk],[data-nak],#note';
 function lateNight(){ return new Date().getHours() < 4; }
@@ -153,8 +164,12 @@ function addDays(iso, n){ const t = new Date(iso+'T12:00:00'); t.setDate(t.getDa
 function toast(t){ const el = $('#toast'); el.textContent = t; el.classList.add('show'); setTimeout(()=>el.classList.remove('show'), 1800); }
 function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function stackItems(q){ return (q.options && q.options.stack) || []; }
-function evQs(){ return Q.filter(q => q.in_evening !== false); }
-function moQs(){ return Q.filter(q => q.in_morning === true).map(q => Object.assign({}, q, { label: q.morning_label || q.label, branch: (q.branch && (q.branch.type === 'na_toggle' || q.branch.morning === true)) ? q.branch : null })); }
+// A past day keeps the stack it was saved with: today's stack must not be written into history.
+function dayStack(q){ const v = answers[q.key]; return (curDate() !== entryDate() && v && Array.isArray(v.stack)) ? v.stack : stackItems(q); }
+// A question added later does not belong on an older day: its preset would be saved there as an answer nobody gave.
+function existed(q, ans){ return !q.created_at || (q.key in ans) || dayOf(Date.parse(q.created_at)) <= curDate(); }
+function evQs(){ return Q.filter(q => q.in_evening !== false && existed(q, evA)); }
+function moQs(){ return Q.filter(q => q.in_morning === true && existed(q, moA)).map(q => Object.assign({}, q, { label: q.morning_label || q.label, branch: (q.branch && (q.branch.type === 'na_toggle' || q.branch.morning === true)) ? q.branch : null })); }
 function isAns(v){ return !(v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)); }
 function toArr(v){ return Array.isArray(v) ? v : (v == null || v === '' ? [] : [v]); }
 function isMulti(q){ return !!(q.branch && q.branch.type === 'multi_select'); }
@@ -179,20 +194,23 @@ function renderAuth(){
   $('#su').onclick = async () => { const { data, error } = await sb.auth.signUp({ email: $('#em').value.trim(), password: $('#pw').value }); $('#am').textContent = error ? error.message : (data.session ? '' : 'Check your email to confirm the account, then sign in here.'); };
 }
 
-async function loadAll(){
-  const d = curDate();
+function loadAll(){ const n = ++loadNo, p = readDay(n).finally(() => { if(n === loadNo) loading = null; }); return loading = p; }
+async function readDay(n){
+  const d = wantDate();
   const [rq, re, ra, rm, rma, rat] = await Promise.all([
     sb.from('survey_questions').select('*').eq('active', true).order('sort_order'),
-    sb.from('daily_entries').select('note').eq('entry_date', d).maybeSingle(),
+    sb.from('daily_entries').select('note,submitted_at').eq('entry_date', d).maybeSingle(),
     sb.from('daily_answers').select('question_id,value,touched').eq('entry_date', d),
-    sb.from('morning_entries').select('entry_date').eq('entry_date', d).maybeSingle(),
+    sb.from('morning_entries').select('entry_date,submitted_at').eq('entry_date', d).maybeSingle(),
     sb.from('morning_answers').select('question_id,value,touched').eq('entry_date', d),
     sb.from('attributions').select('question_id,body').eq('entry_date', d)
   ]);
+  if(n !== loadNo) return loading;   // another day was asked for meanwhile: its answers are the ones to show
   // Never show an empty survey over answers that failed to load: saving it could clear them.
   const bad = [rq, re, ra, rm, rma, rat].find(r => r && r.error);
-  if(bad){ toast(bad.error.message); loadFailed = true; return; }
-  loadFailed = false;
+  // No questions at all means the sign-in had lapsed for a moment, and then saved answers read as empty too.
+  if(bad || !(rq.data || []).length){ toast(bad ? bad.error.message : 'Not signed in yet'); loadFailed = true; return; }
+  loadFailed = false; shownDay = d; savedAt = { ev: re.data && re.data.submitted_at, mo: rm.data && rm.data.submitted_at };
   Q = rq.data || [];
   evA = {}; evT = new Set(); evL = new Set(); moA = {}; moT = new Set(); moL = new Set(); branchTx = {}; note=''; existing = false; moExisting = false; evDraft = false; moDraft = false;
   const byId = {}; Q.forEach(q => byId[q.id] = q);
@@ -202,9 +220,13 @@ async function loadAll(){
   (rma.data||[]).forEach(a => { const q = byId[a.question_id]; if(q){ moA[q.key] = a.value; moL.add(q.key); if(a.touched) moT.add(q.key); } });
   (rat.data||[]).forEach(a => { const q = byId[a.question_id]; if(q) branchTx[q.key] = a.body; });
   const ed = readDraft('ev', d);
-  if(ed && ed.a){ evA = ed.a; evT = new Set(ed.t || []); branchTx = ed.b || {}; note = ed.n || ''; evDraft = true; }
+  if(ed && ed.a){
+    const m = layDraft(ed, evA, evT, savedAt.ev), b = ed.b || {}; evA = m.a; evT = m.t; evDraft = m.kept;
+    if(m.newer){ branchTx = b; note = ed.n || ''; }
+    else { Object.keys(b).forEach(k => { if(b[k] && !branchTx[k]){ branchTx[k] = b[k]; evDraft = true; } }); if(ed.n && !note){ note = ed.n; evDraft = true; } }
+  }
   const md = readDraft('mo', d);
-  if(md && md.a){ moA = md.a; moT = new Set(md.t || []); moDraft = true; }
+  if(md && md.a){ const m = layDraft(md, moA, moT, savedAt.mo); moA = m.a; moT = m.t; moDraft = m.kept; }
   tellApp();
 }
 // Inside the Life Tracker iPhone app only: say which surveys are saved for this day, so its widget knows what is due. No answers are sent.
@@ -287,7 +309,7 @@ async function ask(f, a){ try{ return await sb.rpc(f, a); }catch(e){ return { da
 const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const nice = d => new Date(d + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
 async function findTodo(jump){
-  if(viewDate) return;
+  if(viewDate || curDate() !== entryDate()) return;
   const h = new Date().getHours(); let t = null;
   if(moExisting){
     await labAsk;
@@ -324,7 +346,7 @@ function resultHtml(){
     + '<div class="acts">' + (r.next && on ? '<button class="big" data-lab="next">Start next test</button>' : '') + (r.keep ? '<button class="ghost" data-lab="keep">Keep the winner</button>' : '') + '<button class="ghost" data-lab="seen">' + (r.next && on ? 'Not now' : 'Done') + '</button></div></div>';
 }
 // A finished test comes first and waits for an answer; one card at a time.
-function paintTop(){ const el = $('#todo'); if(!el) return; if(todo && todo.day !== entryDate()) todo = null; el.innerHTML = resultHtml() || todoHtml(); wireLab(el); }
+function paintTop(){ const el = $('#todo'); if(!el || curDate() !== entryDate()) return; if(todo && todo.day !== entryDate()) todo = null; el.innerHTML = resultHtml() || todoHtml(); wireLab(el); }
 async function chooseTodo(b){
   const what = b.dataset.todo; b.disabled = true;
   let ends = null; if(what === 'do'){ ends = new Date(); if(todo.minutes) ends = new Date(Date.now() + todo.minutes * 60000); else ends.setHours(todo.until_hour, 0, 0, 0); }
@@ -426,6 +448,21 @@ async function openTab(part){
   if(!session) return;
   viewDate = null; await loadAll(); render(); window.scrollTo(0, 0); findClip(); findLab(); findTodo();
 }
+// A phone keeps this page alive for days. Coming back to it on a new day opens that day, and a check-in finished meanwhile on the watch or the widget shows up.
+async function wake(){
+  if(document.visibilityState === 'hidden' || !shownDay || loading || saving || document.getElementById('am')) return;
+  const d = shownDay;
+  if(!viewDate && d !== entryDate()){ if(tab === 'settings'){ await loadAll(); return; } tab = startTab(); await loadAll(); render(); window.scrollTo(0, 0); findClip(); findLab(); findTodo(); return; }
+  if(tab === 'settings' || loadFailed) return;
+  const [e, m] = await Promise.all(['daily_entries','morning_entries'].map(t => sb.from(t).select('submitted_at').eq('entry_date', d).maybeSingle()));
+  if(e.error || m.error || loading || saving || tab === 'settings') return;
+  const same = (x, y) => (x ? Date.parse(x) : 0) === (y ? Date.parse(y) : 0);
+  if(same(e.data && e.data.submitted_at, savedAt.ev) && same(m.data && m.data.submitted_at, savedAt.mo)) return;
+  await loadAll(); render(); findTodo();
+}
+document.addEventListener('visibilitychange', wake);
+window.addEventListener('pageshow', e => { if(e.persisted) wake(); });
+function navFrom(){ return loading ? wantDate() : curDate(); }
 async function goDate(nd){
   const t = entryDate();
   if(!nd || nd > t) nd = t;
@@ -449,8 +486,8 @@ function dateNav(part, saved){
 }
 function wireDateNav(){
   const pv = document.getElementById('dprev'), nx = document.getElementById('dnext'), pk = document.getElementById('dpick'), td = document.getElementById('dtoday'), dc = document.getElementById('ddiscard');
-  if(pv) pv.onclick = () => goDate(addDays(curDate(), -1));
-  if(nx) nx.onclick = () => goDate(addDays(curDate(), 1));
+  if(pv) pv.onclick = () => goDate(addDays(navFrom(), -1));
+  if(nx) nx.onclick = () => goDate(addDays(navFrom(), 1));
   if(pk) pk.onchange = () => { if(pk.value) goDate(pk.value); };
   if(td) td.onclick = (e) => { e.preventDefault(); goDate(entryDate()); };
   if(dc) dc.onclick = async () => { clearDraft(tab === 'today' ? 'ev' : 'mo', curDate()); await loadAll(); render(); toast('Draft discarded'); };
@@ -492,7 +529,7 @@ function wireRails(){
     const inp = r.querySelector('input'); let x0 = null, drag = false;
     const put = x => { const b = r.getBoundingClientRect(), lo = +inp.min, n = +inp.max - lo + 1; inp.value = lo + Math.max(0, Math.min(n-1, Math.floor((x-b.left)/b.width*n))); inp.dispatchEvent(new Event('input',{bubbles:true})); };
     r.addEventListener('pointerdown', e => { x0 = e.clientX; drag = false; });
-    r.addEventListener('pointermove', e => { if(x0 == null) return; if(!drag && Math.abs(e.clientX-x0) > 8){ drag = true; try{ r.setPointerCapture(e.pointerId); }catch(_){} } if(drag) put(e.clientX); });
+    r.addEventListener('pointermove', e => { if(e.buttons === 0) x0 = null; if(x0 == null) return; if(!drag && Math.abs(e.clientX-x0) > 8){ drag = true; try{ r.setPointerCapture(e.pointerId); }catch(_){} } if(drag) put(e.clientX); });
     r.addEventListener('pointerup', e => { if(x0 != null) put(e.clientX); x0 = null; drag = false; });
     r.addEventListener('pointercancel', () => { x0 = null; drag = false; });
   });
@@ -512,7 +549,7 @@ function sync(){
 function dock(id, label){ return '<div class="dock"><div><button class="left" id="left"></button><button class="big" id="'+id+'">'+label+'</button></div></div>'; }
 function wireDock(id, fn){
   const b = document.getElementById(id), l = document.getElementById('left');
-  if(b) b.onclick = async () => { const t = b.textContent; b.disabled = true; b.textContent = 'Saving'; try{ await fn(); }catch(e){ toast('Not saved: '+(e && e.message || e)); } b.disabled = false; b.textContent = t; };
+  if(b) b.onclick = async () => { const t = b.textContent; b.disabled = true; b.textContent = 'Saving'; saving = true; try{ await fn(); }catch(e){ toast('Not saved: '+(e && e.message || e)); } saving = false; b.disabled = false; b.textContent = t; };
   if(l) l.onclick = () => { const q = openQs()[0]; const el = q && document.querySelector('[data-q="'+q.key+'"]'); if(el){ el.scrollIntoView({ block:'center', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } };
   sync();
 }
@@ -587,7 +624,7 @@ function control(q){
 
 function stackBranch(q, on){
   const key = q.key, cur = answers[key];
-  const items = stackItems(q);
+  const items = dayStack(q);
   const took = new Set((cur && cur.taken === false && cur.took) || []);
   let h = '<div class="branch '+(!on && (key in answers) ?'show':'')+'" id="sl_'+key+'" style="margin:6px 0 10px"><div class="bp">'+esc(q.branch.label||'Which ones did you take?')+'</div>';
   if(items.length){
@@ -690,7 +727,7 @@ function renderMorning(){
   wireDateNav();
   wireDock('msave', saveMorning);
   wirePing();
-  if(!viewDate) paintTop();
+  paintTop();
 }
 
 function pingWidgetHtml(){
@@ -726,15 +763,32 @@ function wirePing(){
   };
 }
 
+// Before a save: take in answers this page never showed (finished on the watch, the widget or another phone while it was open), so saving here cannot erase them.
+async function takeIn(table, d, qs, ans, tch, seen){
+  const { data, error } = await sb.from(table).select('question_id,value,touched').eq('entry_date', d);
+  if(error) return error;
+  (data||[]).forEach(a => { const q = qs.find(x => x.id === a.question_id); if(!q || seen.has(q.key) || tch.has(q.key)) return; ans[q.key] = a.value; seen.add(q.key); if(a.touched) tch.add(q.key); });
+}
+// After a save. Anything tapped while it was sending is not in it, so that stays a draft.
+function settle(kind, d, qs, ans, seen, at, mark){
+  qs.forEach(q => { if(isAns(ans[q.key])) seen.add(q.key); else seen.delete(q.key); });
+  if(curDate() !== d){ if(edits === mark) clearDraft(kind, d); return false; }
+  savedAt[kind] = at;
+  if(edits === mark){ clearDraft(kind, d); if(kind === 'ev') evDraft = false; else moDraft = false; } else saveDraft(kind);
+  return true;
+}
+
 async function saveMorning(){
-  const MQ = moQs();
-  MQ.forEach(q => { if(!(q.key in answers) && defOf(q) != null) answers[q.key] = defOf(q); });
-  const have = MQ.filter(q => isAns(answers[q.key]));
-  const none = MQ.filter(q => !isAns(answers[q.key]));
-  const d = curDate();
-  const { error: e1 } = await sb.from('morning_entries').upsert({ entry_date: d, submitted_at: new Date().toISOString() }, { onConflict: 'entry_date' });
+  const d = curDate(), MQ = moQs(), ans = moA, tch = moT, seen = moL, at = new Date().toISOString();
+  saveDraft(); const mark = edits;   // if this save fails halfway, everything is still on this phone
+  const e0 = await takeIn('morning_answers', d, MQ, ans, tch, seen);
+  if(e0){ toast(e0.message); return; }
+  MQ.forEach(q => { if(!(q.key in ans) && defOf(q) != null) ans[q.key] = defOf(q); });
+  const have = MQ.filter(q => isAns(ans[q.key]));
+  const none = MQ.filter(q => !isAns(ans[q.key]));
+  const { error: e1 } = await sb.from('morning_entries').upsert({ entry_date: d, submitted_at: at }, { onConflict: 'entry_date' });
   if(e1){ toast(e1.message); return; }
-  const rows = have.map(q => ({ entry_date: d, question_id: q.id, value: answers[q.key], touched: touched.has(q.key) || loaded.has(q.key) }));
+  const rows = have.map(q => ({ entry_date: d, question_id: q.id, value: ans[q.key], touched: tch.has(q.key) }));
   if(rows.length){
     const { error: e2 } = await sb.from('morning_answers').upsert(rows, { onConflict: 'entry_date,question_id' });
     if(e2){ toast(e2.message); return; }
@@ -743,7 +797,9 @@ async function saveMorning(){
     const { error: e3 } = await sb.from('morning_answers').delete().eq('entry_date', d).in('question_id', none.map(q => q.id));
     if(e3){ toast(e3.message); return; }
   }
-  moExisting = true; tellApp(); clearDraft('mo', d); moDraft = false; toast('Morning saved'); render(); if(!clipAfterMorning(d) && d === entryDate()) findTodo(true);
+  toast('Morning saved');
+  if(!settle('mo', d, MQ, ans, seen, at, mark)) return;
+  moExisting = true; tellApp(); render(); if(!clipAfterMorning(d) && d === entryDate()) findTodo(true);
 }
 
 async function renderToday(){
@@ -789,13 +845,18 @@ async function loadMonthly(d){
     + '<div class="help" style="margin-top:10px">What are you nervous about?</div><textarea id="mr_nv"></textarea>'
     + '<button class="big" id="mr_save">Save reflection</button>'
     + '<button class="ghost" id="mr_later" style="width:100%;margin-top:8px">Not tonight</button></div>';
-  let sc = null;
+  const f = { w: document.getElementById('mr_went'), e: document.getElementById('mr_ex'), n: document.getElementById('mr_nv') }, old = readDraft('mr', monthKey) || {};
+  let sc = old.s == null ? null : old.s;
+  Object.keys(f).forEach(k => f[k].value = old[k] || '');
+  if(sc != null){ document.getElementById('mr_s').value = sc; const el = document.getElementById('mr_v'); el.textContent = sc; el.classList.remove('unset'); }
+  // The evening Save redraws this page, so what is typed here is kept on this phone until it has its own save.
+  host.oninput = () => writeDraft('mr', monthKey, { s: sc, w: f.w.value, e: f.e.value, n: f.n.value });
   document.getElementById('mr_s').oninput = e => { sc = +e.target.value; const el = document.getElementById('mr_v'); el.textContent = sc; el.classList.remove('unset'); };
   document.getElementById('mr_save').onclick = async () => {
     if(sc == null){ toast('Slide the month rating first'); return; }
     const { error } = await sb.from('monthly_reflections').insert({ month: monthKey, score: sc, went: document.getElementById('mr_went').value.trim() || null, excited: document.getElementById('mr_ex').value.trim() || null, nervous: document.getElementById('mr_nv').value.trim() || null });
     if(error){ toast(error.message); return; }
-    host.innerHTML = ''; toast('Reflection saved');
+    clearDraft('mr', monthKey); host.innerHTML = ''; toast('Reflection saved');
   };
   document.getElementById('mr_later').onclick = () => { host.innerHTML = ''; };
 }
@@ -833,7 +894,7 @@ function wire(){
   document.querySelectorAll('[data-c=tog]').forEach(el => el.onclick = () => {
     const k = el.dataset.k, on = el.dataset.v === '1'; const q = Q.find(x=>x.key===k);
     if(q.branch && q.branch.type === 'stack_list'){
-      const items = stackItems(q);
+      const items = dayStack(q);
       if(on){ answers[k] = { taken: true, stack: items }; }
       else {
         const prev = answers[k];
@@ -860,7 +921,7 @@ function wire(){
   document.querySelectorAll('[data-sk]').forEach(el => el.onclick = () => {
     const k = el.dataset.sk, n = el.dataset.sn; const q = Q.find(x=>x.key===k);
     let cur = answers[k];
-    if(!cur || cur.taken !== false){ cur = { taken: false, took: [], stack: stackItems(q) }; }
+    if(!cur || cur.taken !== false){ cur = { taken: false, took: [], stack: dayStack(q) }; }
     if(!Array.isArray(cur.took)) cur.took = [];
     const i = cur.took.indexOf(n);
     if(i >= 0) cur.took.splice(i, 1); else cur.took.push(n);
@@ -946,30 +1007,32 @@ function wire(){
     if(was){ delete answers[k]; touched.delete(k); }
     else { answers[k] = v; touched.add(k); el.classList.add('on'); }
   });
-  document.querySelectorAll('[data-c=num]').forEach(el => el.oninput = () => { const k = el.dataset.k; if(el.value !== ''){ answers[k] = +el.value; touched.add(k); } });
+  document.querySelectorAll('[data-c=num]').forEach(el => el.oninput = () => { const k = el.dataset.k; if(el.value !== ''){ answers[k] = +el.value; touched.add(k); } else { delete answers[k]; touched.delete(k); } });
   document.querySelectorAll('[data-c=text]').forEach(el => el.oninput = () => { const k = el.dataset.k; answers[k] = el.value; touched.add(k); });
   document.querySelectorAll('[data-nk]').forEach(el => el.oninput = () => { const k = el.dataset.nk; const cur = answers[k]; if(cur && cur.on){ cur.hours = el.value !== '' ? +el.value : null; } touched.add(k); });
   document.querySelectorAll('[data-bk]').forEach(el => el.oninput = (e) => { branchTx[el.dataset.bk] = e.target.value; });
 }
 
 async function save(){
-  const EQ = evQs();
+  const d = curDate(), EQ = evQs(), ans = evA, tch = evT, seen = evL, at = new Date().toISOString(), nt = note, tx = branchTx;
+  saveDraft(); const mark = edits;   // if this save fails halfway, everything is still on this phone
+  const e0 = await takeIn('daily_answers', d, EQ, ans, tch, seen);
+  if(e0){ toast(e0.message); return; }
   EQ.forEach(q => {
-    if(!(q.key in answers) && defOf(q) != null) answers[q.key] = defOf(q);
+    if(!(q.key in ans) && defOf(q) != null) ans[q.key] = defOf(q);
   });
   EQ.forEach(q => {
     if(q.branch && q.branch.type === 'stack_list'){
-      const v = answers[q.key], items = stackItems(q);
-      if(v === true || v == null) answers[q.key] = { taken: true, stack: items };
-      else if(v === false) answers[q.key] = { taken: false, took: [], stack: items };
+      const v = ans[q.key], items = stackItems(q);
+      if(v === true || v == null) ans[q.key] = { taken: true, stack: items };
+      else if(v === false) ans[q.key] = { taken: false, took: [], stack: items };
     }
   });
-  const d = curDate();
-  const { error: e1 } = await sb.from('daily_entries').upsert({ entry_date: d, note: note || null, submitted_at: new Date().toISOString() }, { onConflict: 'entry_date' });
+  const { error: e1 } = await sb.from('daily_entries').upsert({ entry_date: d, note: nt || null, submitted_at: at }, { onConflict: 'entry_date' });
   if(e1){ toast(e1.message); return; }
-  const have = EQ.filter(q => isAns(answers[q.key]));
-  const none = EQ.filter(q => !isAns(answers[q.key]));
-  const rows = have.map(q => ({ entry_date: d, question_id: q.id, value: answers[q.key], touched: touched.has(q.key) || loaded.has(q.key) }));
+  const have = EQ.filter(q => isAns(ans[q.key]));
+  const none = EQ.filter(q => !isAns(ans[q.key]));
+  const rows = have.map(q => ({ entry_date: d, question_id: q.id, value: ans[q.key], touched: tch.has(q.key) }));
   if(rows.length){
     const { error: e2 } = await sb.from('daily_answers').upsert(rows, { onConflict: 'entry_date,question_id' });
     if(e2){ toast(e2.message); return; }
@@ -978,11 +1041,14 @@ async function save(){
     const { error: e3 } = await sb.from('daily_answers').delete().eq('entry_date', d).in('question_id', none.map(q => q.id));
     if(e3){ toast(e3.message); return; }
   }
-  await sb.from('attributions').delete().eq('entry_date', d);
+  const { error: e4 } = await sb.from('attributions').delete().eq('entry_date', d);
+  if(e4){ toast(e4.message); return; }
   const atts = [];
-  EQ.forEach(q => { if(q.branch && q.branch.type==='extreme_text' && branchTx[q.key] && branchTx[q.key].trim()){ const v = answers[q.key]; if(v >= q.branch.high_at || v <= q.branch.low_at){ atts.push({ entry_date: d, question_id: q.id, direction: v >= q.branch.high_at ? 'high' : 'low', body: branchTx[q.key].trim() }); } } });
-  if(atts.length){ await sb.from('attributions').insert(atts); }
-  existing = true; tellApp(); clearDraft('ev', d); evDraft = false; toast('Saved'); render();
+  EQ.forEach(q => { if(q.branch && q.branch.type==='extreme_text' && tx[q.key] && tx[q.key].trim()){ const v = ans[q.key]; if(v >= q.branch.high_at || v <= q.branch.low_at){ atts.push({ entry_date: d, question_id: q.id, direction: v >= q.branch.high_at ? 'high' : 'low', body: tx[q.key].trim() }); } } });
+  if(atts.length){ const { error: e5 } = await sb.from('attributions').insert(atts); if(e5){ toast(e5.message); return; } }
+  toast('Saved');
+  if(!settle('ev', d, EQ, ans, seen, at, mark)) return;
+  existing = true; tellApp(); render();
 }
 
 function renderSettings(){
